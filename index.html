@@ -1,0 +1,713 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>血糖値コントロール作戦</title>
+<style>
+  * {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #ffe9b8;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic", sans-serif;
+    touch-action: none;
+  }
+  #wrap {
+    width: 100vw;
+    height: 100vh;
+    display: grid;
+    place-items: center;
+    background:
+      radial-gradient(circle at 18% 12%, rgba(255,255,255,.75) 0 7%, transparent 8%),
+      radial-gradient(circle at 82% 18%, rgba(255,255,255,.65) 0 6%, transparent 7%),
+      linear-gradient(#bdefff 0%, #f8f9c9 54%, #ffdcae 100%);
+  }
+  canvas {
+    width: min(100vw, 520px);
+    height: 100vh;
+    max-height: 900px;
+    display: block;
+    background: #bdefff;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="480" height="800"></canvas>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+
+  const W = canvas.width;
+  const H = canvas.height;
+
+  const TITLE = "TITLE";
+  const PLAY = "PLAY";
+  const CLEAR = "CLEAR";
+  const OVER = "OVER";
+
+  const GAME_TIME = 90;
+  const SAFE_LOW = 80;
+  const SAFE_HIGH = 130;
+  const CLEAR_STABLE_TIME = 50;
+
+  let state = TITLE;
+  let frame = 0;
+
+  let player, items, particles, clouds, flowers;
+  let glucose, timeLeft, score, stableTime, highTime, lowTime;
+  let spawnTimer, insulin, exerciseGauge, exerciseActive, veggieEffect;
+  let message, messageTimer, loaded;
+
+  const sprite = new Image();
+  sprite.src = "assets/items.jpg";
+  sprite.onload = () => loaded = true;
+
+  const SPRITES = {
+    juice:     { sx:  25, sy:  25, sw: 270, sh: 235 },
+    potato:    { sx: 320, sy:  20, sw: 270, sh: 245 },
+    exercise:  { sx: 620, sy:  35, sw: 250, sh: 240 },
+    insulin:   { sx: 900, sy:  35, sw: 275, sh: 235 },
+    pancreas:  { sx:1190, sy:  35, sw: 300, sh: 235 },
+    banana:    { sx:  35, sy: 325, sw: 260, sh: 260 },
+    carrot:    { sx: 325, sy: 325, sw: 245, sh: 255 },
+    mushroom:  { sx: 615, sy: 330, sw: 250, sh: 245 },
+    burdock:   { sx: 890, sy: 330, sw: 270, sh: 235 },
+    seaweed:   { sx:1190, sy: 325, sw: 270, sh: 250 },
+    sugar:     { sx:  35, sy: 650, sw: 270, sh: 240 },
+    fish:      { sx: 315, sy: 650, sw: 270, sh: 230 },
+    veg:       { sx: 600, sy: 640, sw: 280, sh: 250 },
+    tofu:      { sx: 895, sy: 650, sw: 265, sh: 235 },
+    anpan:     { sx:1180, sy: 650, sw: 290, sh: 230 }
+  };
+
+  const MASTER = [
+    { id:"juice", name:"ジュース", glucose:36, speed:2.55, value:30, kind:"fast", color:"#ffa54f" },
+    { id:"potato", name:"芋", glucose:18, speed:1.85, value:90, kind:"slow", color:"#c66bff" },
+    { id:"banana", name:"バナナ", glucose:22, speed:2.05, value:70, kind:"middle", color:"#ffe35c" },
+    { id:"anpan", name:"あんぱん", glucose:32, speed:2.45, value:35, kind:"fast", color:"#c37a34" },
+    { id:"sugar", name:"上白糖", glucose:38, speed:2.7, value:20, kind:"fast", color:"#ffffff" },
+
+    { id:"carrot", name:"にんじん", glucose:-3, speed:1.8, value:140, kind:"support", color:"#ff8d33" },
+    { id:"mushroom", name:"キノコ", glucose:0, speed:1.9, value:130, kind:"support", color:"#b77a43" },
+    { id:"burdock", name:"ごぼう", glucose:2, speed:1.9, value:130, kind:"support", color:"#9a6a3d" },
+    { id:"seaweed", name:"海藻類", glucose:-4, speed:1.85, value:150, kind:"support", color:"#1b9a61" },
+    { id:"veg", name:"緑黄色野菜", glucose:-5, speed:1.8, value:160, kind:"support", color:"#51c95d" },
+    { id:"tofu", name:"豆腐", glucose:1, speed:1.95, value:120, kind:"support", color:"#f5f1e8" },
+    { id:"fish", name:"魚", glucose:3, speed:2.0, value:120, kind:"support", color:"#65b7e8" }
+  ];
+
+  function reset() {
+    player = { x: W / 2, y: H - 122, tx: W / 2, r: 34 };
+    items = [];
+    particles = [];
+    clouds = [];
+    flowers = [];
+
+    glucose = 100;
+    timeLeft = GAME_TIME;
+    score = 0;
+    stableTime = 0;
+    highTime = 0;
+    lowTime = 0;
+    spawnTimer = 20;
+    insulin = 4;
+    exerciseGauge = 100;
+    exerciseActive = 0;
+    veggieEffect = 0;
+    message = "";
+    messageTimer = 0;
+
+    for (let i = 0; i < 8; i++) {
+      clouds.push({ x: Math.random()*W, y: 78 + Math.random()*170, s: .45 + Math.random()*.8, v: .12 + Math.random()*.22 });
+    }
+    for (let i = 0; i < 24; i++) {
+      flowers.push({ x: Math.random()*W, y: 515 + Math.random()*175, s: .55 + Math.random()*.85, c: ["#ff7aa8","#ffe05f","#98df6a","#7bd6ff"][Math.floor(Math.random()*4)] });
+    }
+  }
+
+  function start() {
+    reset();
+    state = PLAY;
+  }
+
+  function rand(a,b){ return Math.random()*(b-a)+a; }
+  function clamp(v,a,b){ return Math.max(a, Math.min(b, v)); }
+
+  function chooseItem() {
+    const t = GAME_TIME - timeLeft;
+    const r = Math.random();
+
+    if (t < 18) {
+      if (r < .18) return MASTER[1];
+      if (r < .32) return MASTER[2];
+      if (r < .48) return MASTER[5];
+      if (r < .62) return MASTER[8];
+      if (r < .76) return MASTER[9];
+      if (r < .88) return MASTER[11];
+      if (r < .95) return MASTER[0];
+      return MASTER[4];
+    }
+
+    if (r < .13) return MASTER[0];
+    if (r < .23) return MASTER[3];
+    if (r < .33) return MASTER[4];
+    if (r < .43) return MASTER[1];
+    if (r < .52) return MASTER[2];
+    if (r < .61) return MASTER[5];
+    if (r < .70) return MASTER[6];
+    if (r < .79) return MASTER[7];
+    if (r < .88) return MASTER[8];
+    if (r < .95) return MASTER[9];
+    if (r < .985) return MASTER[10];
+    return MASTER[11];
+  }
+
+  function spawn() {
+    const type = chooseItem();
+    items.push({
+      type,
+      x: rand(48, W-48),
+      y: -60,
+      r: 34,
+      speed: type.speed + rand(0,.55) + frame/9800,
+      wobble: rand(0, Math.PI*2),
+      scale: rand(.82, .98)
+    });
+  }
+
+  function say(t) {
+    message = t;
+    messageTimer = 110;
+  }
+
+  function addParticles(x,y,color,n) {
+    for (let i=0; i<n; i++) {
+      particles.push({
+        x,y,
+        vx: rand(-3.2,3.2),
+        vy: rand(-4.6,.8),
+        life: rand(26,56),
+        size: rand(3,7),
+        color
+      });
+    }
+  }
+
+  function takeItem(it) {
+    const t = it.type;
+    let g = t.glucose;
+
+    if (veggieEffect > 0 && g > 0) {
+      g *= .55;
+      veggieEffect--;
+      say("野菜効果でゆるやか！");
+    } else {
+      say(t.name + "を選んだ！");
+    }
+
+    if (["carrot","burdock","seaweed","veg","mushroom"].includes(t.id)) {
+      veggieEffect = Math.max(veggieEffect, 2);
+    }
+
+    glucose += g;
+
+    if (t.kind === "fast" && glucose > SAFE_HIGH) {
+      score -= 95;
+      say(t.name + "で急上昇！");
+    } else {
+      score += t.value;
+    }
+
+    if (t.kind === "support") score += 35;
+
+    glucose = clamp(glucose, 38, 192);
+    addParticles(it.x, it.y, t.color, 18);
+  }
+
+  function useInsulin() {
+    if (state !== PLAY) return;
+    if (insulin <= 0) {
+      say("インスリンがない！");
+      return;
+    }
+    insulin--;
+    glucose -= 30;
+    glucose = clamp(glucose, 38, 192);
+    say("インスリン！");
+    addParticles(player.x, player.y, "#76bfff", 26);
+  }
+
+  function useExercise() {
+    if (state !== PLAY) return;
+    if (exerciseGauge < 35) {
+      say("運動ゲージ不足！");
+      return;
+    }
+    exerciseGauge -= 35;
+    exerciseActive = 250;
+    say("運動で糖を使う！");
+    addParticles(player.x, player.y, "#78ef8a", 22);
+  }
+
+  function update() {
+    frame++;
+    if (state !== PLAY) return;
+
+    timeLeft -= 1/60;
+    player.x += (player.tx - player.x) * .18;
+    player.x = clamp(player.x, player.r+6, W-player.r-6);
+
+    glucose += (98 - glucose) * .0015;
+    if (exerciseActive > 0) {
+      exerciseActive--;
+      glucose -= .11;
+      if (frame % 10 === 0) addParticles(player.x + rand(-18,18), player.y + rand(-8,8), "#78ef8a", 3);
+    }
+    exerciseGauge = clamp(exerciseGauge + .085, 0, 100);
+    glucose = clamp(glucose, 35, 195);
+
+    if (glucose >= SAFE_LOW && glucose <= SAFE_HIGH) {
+      stableTime += 1/60;
+      score += .55;
+    } else if (glucose > SAFE_HIGH) {
+      highTime += 1/60;
+      score -= .34;
+    } else {
+      lowTime += 1/60;
+      score -= .44;
+    }
+
+    spawnTimer--;
+    if (spawnTimer <= 0) {
+      spawn();
+      spawnTimer = Math.max(22, 60 - frame/185);
+    }
+
+    for (let i=items.length-1; i>=0; i--) {
+      const it = items[i];
+      it.y += it.speed;
+      it.x += Math.sin(frame*.035 + it.wobble) * .65;
+
+      const dx = it.x - player.x;
+      const dy = it.y - player.y;
+      const d = Math.sqrt(dx*dx + dy*dy);
+
+      if (d < it.r + player.r) {
+        takeItem(it);
+        items.splice(i,1);
+        continue;
+      }
+      if (it.y > H + 70) items.splice(i,1);
+    }
+
+    for (const c of clouds) {
+      c.x += c.v;
+      if (c.x > W + 80) c.x = -95;
+    }
+
+    for (let i=particles.length-1; i>=0; i--) {
+      const p = particles[i];
+      p.x += p.vx;
+      p.y += p.vy;
+      p.vy += .09;
+      p.life--;
+      if (p.life <= 0) particles.splice(i,1);
+    }
+
+    if (messageTimer > 0) messageTimer--;
+    else message = "";
+
+    if (glucose >= 178) {
+      state = OVER;
+      say("高血糖！");
+    }
+    if (glucose <= 50) {
+      state = OVER;
+      say("低血糖！");
+    }
+    if (timeLeft <= 0) {
+      state = stableTime >= CLEAR_STABLE_TIME ? CLEAR : OVER;
+    }
+  }
+
+  function rr(x,y,w,h,r,fill,stroke,lw=3) {
+    ctx.beginPath();
+    ctx.moveTo(x+r,y);
+    ctx.lineTo(x+w-r,y);
+    ctx.quadraticCurveTo(x+w,y,x+w,y+r);
+    ctx.lineTo(x+w,y+h-r);
+    ctx.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+    ctx.lineTo(x+r,y+h);
+    ctx.quadraticCurveTo(x,y+h,x,y+h-r);
+    ctx.lineTo(x,y+r);
+    ctx.quadraticCurveTo(x,y,x+r,y);
+    ctx.closePath();
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
+  }
+
+  function txt(s,x,y,size,color,align="center",weight=900) {
+    ctx.save();
+    ctx.font = `${weight} ${size}px system-ui, -apple-system, "Hiragino Sans", "Yu Gothic", sans-serif`;
+    ctx.textAlign = align;
+    ctx.textBaseline = "middle";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = "rgba(93,58,34,.38)";
+    ctx.lineWidth = Math.max(3, size/8);
+    ctx.strokeText(s,x,y);
+    ctx.fillStyle = color;
+    ctx.fillText(s,x,y);
+    ctx.restore();
+  }
+
+  function bg() {
+    const sky = ctx.createLinearGradient(0,0,0,H);
+    sky.addColorStop(0, "#9fe8ff");
+    sky.addColorStop(.42, "#dcfbff");
+    sky.addColorStop(1, "#fff0bd");
+    ctx.fillStyle = sky;
+    ctx.fillRect(0,0,W,H);
+
+    for (const c of clouds) drawCloud(c.x,c.y,c.s);
+
+    ctx.fillStyle = "#94db69";
+    ctx.beginPath();
+    ctx.moveTo(0,526);
+    ctx.bezierCurveTo(92,462,180,558,270,500);
+    ctx.bezierCurveTo(360,440,420,520,W,485);
+    ctx.lineTo(W,H);
+    ctx.lineTo(0,H);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = "#6fc652";
+    ctx.beginPath();
+    ctx.moveTo(0,618);
+    ctx.bezierCurveTo(90,552,165,642,250,580);
+    ctx.bezierCurveTo(345,515,400,620,W,552);
+    ctx.lineTo(W,H);
+    ctx.lineTo(0,H);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = "#ffe1a2";
+    ctx.beginPath();
+    ctx.ellipse(W/2, H+64, 330, 210, 0, Math.PI, Math.PI*2);
+    ctx.fill();
+
+    ctx.strokeStyle = "rgba(164,107,52,.21)";
+    ctx.lineWidth = 4;
+    for (let x=-40; x<W+40; x+=34) {
+      ctx.beginPath();
+      ctx.moveTo(x,H-118);
+      ctx.quadraticCurveTo(x+30,H-70,x-20,H+30);
+      ctx.stroke();
+    }
+
+    for (const f of flowers) drawFlower(f.x,f.y,f.s,f.c);
+  }
+
+  function drawCloud(x,y,s) {
+    ctx.save();
+    ctx.translate(x,y);
+    ctx.scale(s,s);
+    ctx.fillStyle = "rgba(98,135,151,.16)";
+    ctx.beginPath();
+    ctx.ellipse(5,9,54,22,0,0,Math.PI*2);
+    ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.beginPath();
+    ctx.arc(-30,8,23,0,Math.PI*2);
+    ctx.arc(-8,-8,28,0,Math.PI*2);
+    ctx.arc(22,4,25,0,Math.PI*2);
+    ctx.arc(43,10,17,0,Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawFlower(x,y,s,c) {
+    ctx.save();
+    ctx.translate(x,y);
+    ctx.scale(s,s);
+    ctx.strokeStyle = "#4fa346";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0,18);
+    ctx.lineTo(0,2);
+    ctx.stroke();
+    ctx.fillStyle = c;
+    for (let i=0;i<5;i++) {
+      const a = i*Math.PI*2/5;
+      ctx.beginPath();
+      ctx.ellipse(Math.cos(a)*7, Math.sin(a)*7, 5, 8, a, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.fillStyle = "#fff27a";
+    ctx.beginPath();
+    ctx.arc(0,0,4,0,Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawItem(it, x=it.x, y=it.y, scale=it.scale) {
+    const sp = SPRITES[it.type.id];
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+
+    ctx.fillStyle = "rgba(88,58,36,.18)";
+    ctx.beginPath();
+    ctx.ellipse(4, 38, 39, 12, 0, 0, Math.PI*2);
+    ctx.fill();
+
+    rr(-42,-42,84,84,20,"rgba(255,255,255,.92)","#9a7047",4);
+
+    if (loaded && sp) {
+      ctx.save();
+      ctx.beginPath();
+      rr(-38,-38,76,76,17,null,null);
+      ctx.clip();
+      ctx.drawImage(sprite, sp.sx, sp.sy, sp.sw, sp.sh, -36, -36, 72, 72);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = it.type.color;
+      ctx.beginPath();
+      ctx.arc(0,0,28,0,Math.PI*2);
+      ctx.fill();
+      txt(it.type.name.slice(0,1),0,1,18,"#6b3f22");
+    }
+
+    rr(-38,31,76,22,11,"rgba(255,255,255,.94)","#9a7047",2);
+    txt(it.type.name,0,43,11,"#5d3a22");
+
+    ctx.restore();
+  }
+
+  function drawPlayer() {
+    ctx.save();
+    ctx.translate(player.x, player.y + Math.sin(frame*.12)*2);
+
+    ctx.fillStyle = "rgba(80,55,34,.22)";
+    ctx.beginPath();
+    ctx.ellipse(0,36,42,12,0,0,Math.PI*2);
+    ctx.fill();
+
+    rr(-38,-42,76,76,25,"#fff7de","#8b5a35",4);
+
+    const sp = SPRITES.pancreas;
+    if (loaded) {
+      ctx.save();
+      ctx.beginPath();
+      rr(-34,-38,68,68,22,null,null);
+      ctx.clip();
+      ctx.drawImage(sprite, sp.sx, sp.sy, sp.sw, sp.sh, -34, -38, 68, 68);
+      ctx.restore();
+    }
+
+    ctx.fillStyle = "#fff";
+    ctx.beginPath();
+    ctx.ellipse(-13,-10,8,11,-.2,0,Math.PI*2);
+    ctx.ellipse(13,-10,8,11,.2,0,Math.PI*2);
+    ctx.fill();
+
+    ctx.fillStyle = "#333";
+    ctx.beginPath();
+    ctx.arc(-11,-9,3,0,Math.PI*2);
+    ctx.arc(11,-9,3,0,Math.PI*2);
+    ctx.fill();
+
+    ctx.strokeStyle = "#6b3f22";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0,10,11,.1,Math.PI-.1);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawHUD() {
+    rr(12,10,W-24,84,22,"rgba(255,255,255,.84)","#8b5a35",4);
+    txt("血糖値コントロール作戦",26,32,19,"#6b3f22","left");
+    txt(Math.max(0,Math.ceil(timeLeft))+"秒",W-28,32,22,"#6b3f22","right");
+
+    const bx=28, by=55, bw=W-56, bh=22;
+    rr(bx,by,bw,bh,12,"#ead7ba","#8b5a35",3);
+    ctx.save();
+    ctx.beginPath();
+    rr(bx,by,bw,bh,12,null,null);
+    ctx.clip();
+    ctx.fillStyle="#79c8ff"; ctx.fillRect(bx,by,bw*.27,bh);
+    ctx.fillStyle="#73d46d"; ctx.fillRect(bx+bw*.27,by,bw*.32,bh);
+    ctx.fillStyle="#ffd45d"; ctx.fillRect(bx+bw*.59,by,bw*.18,bh);
+    ctx.fillStyle="#ff7373"; ctx.fillRect(bx+bw*.77,by,bw*.23,bh);
+    ctx.restore();
+
+    const p = clamp((glucose-45)/145,0,1);
+    const nx = bx + bw*p;
+    ctx.fillStyle="#6b3f22";
+    ctx.beginPath();
+    ctx.moveTo(nx,by-8);
+    ctx.lineTo(nx-8,by+5);
+    ctx.lineTo(nx+8,by+5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle="#fff";
+    ctx.beginPath();
+    ctx.arc(nx,by+bh/2,7,0,Math.PI*2);
+    ctx.fill();
+    txt(String(Math.round(glucose)),nx,by+43,14,"#6b3f22");
+
+    rr(12,H-90,W-24,78,22,"rgba(255,255,255,.84)","#8b5a35",4);
+    txt("点 "+Math.max(0,Math.floor(score)),28,H-66,18,"#6b3f22","left");
+    txt("安定 "+Math.floor(stableTime)+"秒",28,H-36,18,"#308b42","left");
+    txt("インスリン "+insulin,W-28,H-66,18,"#326ca8","right");
+    txt(exerciseActive>0 ? "運動中" : "運動 "+Math.floor(exerciseGauge)+"%", W-28,H-36,18, exerciseActive>0 ? "#309247":"#6b3f22","right");
+  }
+
+  function drawControls() {
+    rr(22,H-178,160,50,18,"rgba(118,191,255,.88)","#326ca8",4);
+    txt("左下 インスリン",102,H-153,16,"#fff");
+    rr(W-182,H-178,160,50,18,"rgba(126,237,141,.88)","#309247",4);
+    txt("右下 運動",W-102,H-153,16,"#fff");
+  }
+
+  function drawParticles() {
+    for (const p of particles) {
+      ctx.globalAlpha = clamp(p.life/45,0,1);
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x,p.y,p.size,0,Math.PI*2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,.55)";
+      ctx.beginPath();
+      ctx.arc(p.x-p.size*.25,p.y-p.size*.25,p.size*.35,0,Math.PI*2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function drawMessage() {
+    if (!message) return;
+    rr(38,106,W-76,46,23,"rgba(255,255,255,.92)","#8b5a35",4);
+    txt(message,W/2,129,18,"#6b3f22");
+  }
+
+  function title() {
+    bg();
+    rr(30,92,W-60,584,34,"rgba(255,255,255,.92)","#8b5a35",5);
+    txt("血糖値",W/2,158,43,"#49a35a");
+    txt("コントロール作戦",W/2,208,34,"#e9715f");
+    txt("食品を選んで",W/2,270,23,"#6b3f22");
+    txt("血糖値を安定させよう",W/2,303,23,"#6b3f22");
+
+    drawItem({type:MASTER[9], scale:.72}, W/2-128, 385, .72);
+    drawItem({type:MASTER[1], scale:.72}, W/2-43, 385, .72);
+    drawItem({type:MASTER[0], scale:.72}, W/2+43, 385, .72);
+    drawItem({type:MASTER[11], scale:.72}, W/2+128, 385, .72);
+
+    txt("野菜・海藻・魚・豆腐は安定に役立つ",W/2,482,18,"#2f8d46");
+    txt("ジュース・上白糖・あんぱんは急上昇",W/2,517,18,"#e65d54");
+    txt("画面をタッチして開始",W/2,602,26,"#6b3f22");
+  }
+
+  function result(clear) {
+    bg();
+    rr(30,108,W-60,552,34,"rgba(255,255,255,.93)","#8b5a35",5);
+    txt(clear ? "GAME CLEAR" : "GAME OVER", W/2,190,42, clear ? "#43a653":"#e65d54");
+    txt(clear ? "血糖値を安定できました" : "血糖値が乱れました", W/2,245,22,"#6b3f22");
+    rr(72,300,W-144,210,24,"#fff6d8","#8b5a35",4);
+    txt("スコア "+Math.max(0,Math.floor(score)),W/2,342,25,"#6b3f22");
+    txt("安定時間 "+Math.floor(stableTime)+"秒",W/2,392,22,"#2f8d46");
+    txt("高血糖 "+Math.floor(highTime)+"秒",W/2,435,20,"#d07a20");
+    txt("低血糖 "+Math.floor(lowTime)+"秒",W/2,474,20,"#2d79aa");
+    txt("もう一度遊ぶ",W/2,575,26,"#6b3f22");
+    txt("画面をタッチ",W/2,615,19,"#6b3f22");
+  }
+
+  function play() {
+    bg();
+    for (const it of items) drawItem(it);
+    drawParticles();
+    drawPlayer();
+    drawControls();
+    drawHUD();
+    drawMessage();
+    if (glucose > SAFE_HIGH) { ctx.fillStyle="rgba(255,70,70,.12)"; ctx.fillRect(0,0,W,H); }
+    if (glucose < SAFE_LOW) { ctx.fillStyle="rgba(70,160,255,.12)"; ctx.fillRect(0,0,W,H); }
+  }
+
+  function draw() {
+    ctx.clearRect(0,0,W,H);
+    if (state === TITLE) title();
+    else if (state === PLAY) play();
+    else if (state === CLEAR) result(true);
+    else if (state === OVER) result(false);
+  }
+
+  function loop() {
+    update();
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  function point(e) {
+    const r = canvas.getBoundingClientRect();
+    const p = e.touches ? e.touches[0] : e;
+    return { x:(p.clientX-r.left)*canvas.width/r.width, y:(p.clientY-r.top)*canvas.height/r.height };
+  }
+
+  function down(e) {
+    e.preventDefault();
+    if (state === TITLE || state === CLEAR || state === OVER) {
+      start();
+      return;
+    }
+    const p = point(e);
+    if (p.y > H-220 && p.x < W*.42) { useInsulin(); return; }
+    if (p.y > H-220 && p.x > W*.58) { useExercise(); return; }
+    player.tx = p.x;
+  }
+
+  function move(e) {
+    if (state !== PLAY) return;
+    e.preventDefault();
+    player.tx = point(e).x;
+  }
+
+  canvas.addEventListener("touchstart", down, {passive:false});
+  canvas.addEventListener("touchmove", move, {passive:false});
+  canvas.addEventListener("mousedown", down);
+  canvas.addEventListener("mousemove", move);
+
+  window.addEventListener("keydown", e => {
+    if (state === TITLE || state === CLEAR || state === OVER) {
+      if (e.key === "Enter" || e.key === " ") start();
+      return;
+    }
+    if (e.key === "ArrowLeft") player.tx -= 55;
+    if (e.key === "ArrowRight") player.tx += 55;
+    if (e.key === "z" || e.key === "Z") useInsulin();
+    if (e.key === "x" || e.key === "X") useExercise();
+    player.tx = clamp(player.tx, player.r+6, W-player.r-6);
+  });
+
+  reset();
+  loop();
+})();
+</script>
+</body>
+</html>
